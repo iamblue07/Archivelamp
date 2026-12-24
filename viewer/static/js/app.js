@@ -1,7 +1,8 @@
 import { h, fill, ask, engine, startEngine, num, bytes, empty, icon, btn, filePicker } from './util.js';
 import { readZip } from './zip.js';
 import { archive, nav, releaseMedia } from './media.js';
-import { meta } from './explorer.js';
+import { meta } from './range.js';
+import { board } from './plot.js';
 import { hideTip } from './charts.js';
 import { PLACES, placeOf, tabOf } from './places.js';
 import { openPalette } from './palette.js';
@@ -12,9 +13,10 @@ import * as chats from './pages/chats.js';
 import * as activity from './pages/activity.js';
 import * as timeline from './pages/timeline.js';
 import * as about from './pages/about.js';
+import * as charts from './pages/charts.js';
 
 const app = document.getElementById('app');
-const views = { ...home, ...people, ...chats, ...activity, ...timeline, ...about };
+const views = { ...home, ...people, ...chats, ...activity, ...timeline, ...about, ...charts };
 
 // ----------------------------------------------------------------- routing
 // Routes live in memory, not in the address bar, so usernames never enter the browser's history.
@@ -124,7 +126,7 @@ let working = false;
 function start(message, error) {
   main = null; stack = []; at = -1; seq++;
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
-  releaseMedia(); archive.files = new Map(); meta.info = null;
+  releaseMedia(); archive.files = new Map(); meta.info = null; meta.charts.clear(); board.length = 0;
   const run = async files => {
     if (working) return;
     working = true;

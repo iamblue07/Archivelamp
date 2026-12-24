@@ -119,8 +119,10 @@ def _open_question(s: Store, f: dict) -> dict | None:
 
 def friendships(s: Store, p: dict) -> dict:
     """One-to-one chats with their history, busiest first."""
-    sort = p.get("sort") if p.get("sort") in ("name", "total", "sent", "days", "streak", "first", "last", "reels_in", "reels_out", "recent") else "total"
-    key = (lambda f: fold(f["name"])) if sort == "name" else (lambda f: f.get(sort) or 0)
+    sort = p.get("sort") if p.get("sort") in ("name", "total", "sent", "days", "streak", "first", "last", "reels_in", "reels_out", "recent", "reply_me", "reply_them", "starts", "starts_me", "gap", "best_day_n") else "total"
+    up = p.get("dir") == "asc"
+    none = 1 << 60 if up else -1  # people without a value come last either way
+    key: Any = (lambda f: fold(f["name"])) if sort == "name" else (lambda f: none if f[sort] is None else f[sort])
     rows = sorted((f for f in friends(s) if fold(p.get("q", "")) in fold(f["name"] + " " + (f["username"] or ""))), key=key, reverse=p.get("dir") != "asc")
     off, limit = max(0, _int(p, "offset")), max(1, min(_int(p, "limit", 24), 200))
     return {"rows": rows[off:off + limit], "total": len(rows)}
@@ -128,29 +130,40 @@ def friendships(s: Store, p: dict) -> dict:
 
 def circle(s: Store, p: dict) -> dict:
     """Closest people: two-way chatting counts most, then likes, story likes and comments for people who follow the user."""
-    lo = _now(s) - 365 * DAY if p.get("period") == "year" else 0
+    days, year = _int(p, "days"), p.get("year", "")
+    lo, hi = _now(s) - days * DAY if days else 0, 1 << 60
+    if year:
+        if not re.fullmatch(r"\d{4}", year):
+            raise BadRequest("Years look like 2024")
+        lo, hi = _day_bounds(f"{year}-01-01")[0], _day_bounds(f"{int(year) + 1}-01-01")[0]
 
     def make() -> dict:
         people: dict[str, dict] = {}
-        for f in friends(s, lo):
+        none = {"messages": 0, "sent": 0, "days": 0, "likes": 0, "story_likes": 0, "comments": 0, "score": 0.0, "last": 0, "reply_them": None}
+        for f in friends(s, lo, hi):
             if f["gone"] or not f["sent"] or not f["received"]:
                 continue
             key = f["username"] or f"#{f['thread']}"
-            e = people.setdefault(key, {"name": f["name"], "username": f["username"], "thread": f["thread"], "messages": 0, "likes": 0, "score": 0.0})
+            e = people.setdefault(key, {"name": f["name"], "username": f["username"], "thread": f["thread"], **none})
             e["messages"] += f["total"]
+            e["sent"] += f["sent"]
+            e["days"] = max(e["days"], f["days"])
+            e["last"] = max(e["last"], f["last"])
+            e["reply_them"] = f["reply_them"]
             e["score"] += 2 * min(f["sent"], f["received"]) + .15 * f["total"]
         for r in s.rows(
-            "SELECT a.username, a.name, SUM(e.kind='like') l, SUM(e.kind='story_like') sl, SUM(e.kind='comment') c, SUM(e.kind='comment_like') cl "
-            "FROM event e JOIN account a ON a.id=e.acc WHERE a.follower=1 AND e.lt>=? AND e.kind IN ('like','story_like','comment','comment_like') GROUP BY a.id", (lo,)):
-            e = people.setdefault(r["username"], {"name": r["name"] or r["username"], "username": r["username"], "thread": None, "messages": 0, "likes": 0, "score": 0.0})
-            e["likes"] = r["l"] + r["sl"]
+            "SELECT a.username, a.name, SUM(e.kind='like') l, SUM(e.kind='story_like') sl, SUM(e.kind='comment') c, SUM(e.kind='comment_like') cl, MAX(e.ts) last "
+            "FROM event e JOIN account a ON a.id=e.acc WHERE a.follower=1 AND e.lt>=? AND e.lt<? AND e.kind IN ('like','story_like','comment','comment_like') GROUP BY a.id", (lo, hi)):
+            e = people.setdefault(r["username"], {"name": r["name"] or r["username"], "username": r["username"], "thread": None, **none})
+            e.update(likes=r["l"], story_likes=r["sl"], comments=r["c"], last=max(e["last"], r["last"]))
             e["score"] += 2 * r["l"] + 3 * r["sl"] + 4 * r["c"] + r["cl"]
-        rows = sorted(people.values(), key=lambda e: -e["score"])[:42]
-        for r in rows:
-            r["score"] = round(r["score"])
-        return {"rows": rows}
+        rows = sorted(people.values(), key=lambda e: -e["score"])
+        total = sum(r["score"] for r in rows) or 1
+        for i, r in enumerate(rows):
+            r["rank"], r["share"] = i + 1, r.pop("score") / total
+        return {"rows": rows[:300], "total": len(rows)}
 
-    return s.cached(("circle", lo), make)
+    return s.cached(("circle", lo, hi), make)
 
 
 def bonds(s: Store, p: dict) -> dict:
@@ -185,27 +198,50 @@ def bonds(s: Store, p: dict) -> dict:
     return s.cached("bonds", make)
 
 
+_LAUGH = re.compile(r"\b(?:a?(?:ha){2,}h?|(?:he){2,}|lo+l+|lma+o+|xd+)\b|[\U0001F602\U0001F923]", re.I)
+
+
 def voice(s: Store, p: dict) -> dict:
-    """Words the user writes far more often than the people they chat with, plus favourite emoji."""
+    """Words the user writes far more often than the people they chat with, words typical of each year, and how the messages are written."""
 
     def make() -> dict:
         me = s.info.get("me") or 0
         mine: Counter = Counter()
         other: Counter = Counter()
-        emoji: Counter = Counter()
-        for person, text in newest_texts(s):
-            words = _WORD.findall(text.lower())
-            if person == me:
-                mine.update(words)
-                if not text.isascii():
-                    emoji.update(_EMOJI.findall(text))
-            else:
-                other.update(words)
+        years: dict[str, Counter] = defaultdict(Counter)
+        emoji: dict[bool, Counter] = {True: Counter(), False: Counter()}
+        style = {k: {"texts": 0, "laugh": 0, "shout": 0, "emoji": 0, "exclaim": 0, "question": 0, "links": 0, "one": 0} for k in (True, False)}
+        for person, lt, text in newest_texts(s):
+            is_me, words = person == me, _WORD.findall(text.lower())
+            (mine if is_me else other).update(words)
+            if is_me and lt:
+                years[_dstr(lt // DAY)[:4]].update(words)
+            x = style[is_me]
+            link = "http" in text
+            x["texts"] += 1
+            x["laugh"] += bool(_LAUGH.search(text))
+            x["shout"] += len(text) > 3 and text.isupper()
+            x["exclaim"] += "!" in text
+            x["question"] += "?" in text and not link
+            x["links"] += link
+            x["one"] += len(words) == 1 and " " not in text.strip()
+            if not text.isascii() and (found := _EMOJI.findall(text)):
+                x["emoji"] += 1
+                emoji[is_me].update(found)
         a, b = sum(mine.values()) or 1, sum(other.values()) or 1
         floor = max(8, a // 6000)
-        rows = [{"key": w, "n": n, "x": round((n / a) / ((other[w] + 3) / b), 1)} for w, n in mine.items() if n >= floor and w not in _STOP and w not in _NOTICE and "http" not in w and "www" not in w]
+        fine = lambda w: w not in _STOP and w not in _NOTICE and "http" not in w and "www" not in w
+        rows = [{"key": w, "n": n, "others": other[w], "x": round((n / a) / ((other[w] + 3) / b), 1)} for w, n in mine.items() if n >= floor and fine(w)]
         rows.sort(key=lambda r: -r["x"] * min(r["n"], 150) ** .6)
-        return {"words": rows[:14], "emoji": [{"key": k, "n": n} for k, n in emoji.most_common(10)], "written": a}
+        typical = []
+        for y, count in sorted(years.items(), reverse=True):
+            total = sum(count.values())
+            if total < 300:
+                continue
+            best = sorted((w for w, n in count.items() if n >= 5 and fine(w)), key=lambda w: -(count[w] / total) / ((mine[w] - count[w] + 3) / max(a - total, 1)) * min(count[w], 60) ** .6)
+            typical.append({"year": y, "words": [{"key": w, "n": count[w]} for w in best[:10]], "total": total, "different": len(count)})
+        return {"words": rows[:200], "common": [{"key": w, "n": n, "others": other[w]} for w, n in mine.most_common(2000) if fine(w)][:200], "emoji": [{"key": k, "n": n, "others": emoji[False][k]} for k, n in emoji[True].most_common(60)],
+                "written": a, "different": len(mine), "others_written": b, "years": typical, "style": {"me": style[True], "them": style[False]}}
 
     return s.cached("voice", make)
 
@@ -255,7 +291,7 @@ def month(s: Store, p: dict) -> dict:
     y, mo = map(int, m.split("-"))
     hi = int(datetime(y + mo // 12, mo % 12 + 1, 1, tzinfo=timezone.utc).timestamp())
     days: dict[int, dict] = defaultdict(lambda: {"messages": 0, "activity": 0, "media": None, "media_n": 0})
-    for r in s.rows("SELECT lt/86400 d, COUNT(*) n FROM message WHERE lt>=? AND lt<? GROUP BY 1", (lo, hi)):
+    for r in s.rows("SELECT lt/86400 d, COUNT(*) n FROM message WHERE lt>=? AND lt<? AND kind!='reaction' GROUP BY 1", (lo, hi)):
         days[r["d"]]["messages"] = r["n"]
     for r in s.rows(f"SELECT lt/86400 d, COUNT(*) n FROM event WHERE lt>=? AND lt<? AND kind IN ({MINE}) GROUP BY 1", (lo, hi)):
         days[r["d"]]["activity"] = r["n"]
@@ -415,6 +451,8 @@ def person(s: Store, p: dict) -> dict:
         tid = tid or (out["threads"][0]["id"] if out["threads"] else 0)
         acc = out["id"]
         out["by_year"] = s.rows("SELECT strftime('%Y', lt, 'unixepoch') y, COUNT(*) n FROM event WHERE acc=? AND ts>0 AND kind IN ('like','story_like','comment') GROUP BY 1 ORDER BY n DESC", (acc,))
+        likes = s.one("SELECT SUM(likes) FROM account") or 0
+        out["share_of_likes"] = out["likes"] / likes if likes else 0
         out["first_like"] = event_rows(s, "e.acc=? AND e.kind='like'", [acc], "e.ts", 1)
         out["events"] = event_rows(s, "e.acc=? AND e.kind NOT IN ('suggested')", [acc], "e.ts DESC", 12)
         out["rank"] = 1 + s.one("SELECT COUNT(*) FROM account WHERE likes>?", (out["likes"],)) if out["likes"] else None
@@ -424,6 +462,10 @@ def person(s: Store, p: dict) -> dict:
         if f:
             out["friend"] = {**f, "first_text": _text(s, f["first_id"])[:300], "last_text": _text(s, f["last_id"])[:300]}
             out["emoji"] = s.rows("SELECT r.emoji AS key, COUNT(*) n FROM reaction r JOIN message m ON m.id=r.message WHERE m.thread=? GROUP BY 1 ORDER BY n DESC LIMIT 6", (tid,))
+        if f:
+            total = s.cached("messages_n", lambda: s.one("SELECT COUNT(*) FROM message WHERE kind!='reaction'")) or 1
+            out["friend"]["share_of_messages"] = f["total"] / total
+            out["groups"] = s.rows("SELECT t.id thread, t.title name, COUNT(*) n FROM message m JOIN thread t ON t.id=m.thread JOIN person x ON x.id=m.person WHERE t.size>2 AND x.name=? AND m.person!=? AND m.kind!='reaction' GROUP BY 1 ORDER BY 3 DESC LIMIT 8", (f["name"], s.info.get("me") or 0))
     if not out:
         raise BadRequest("Nothing found for this person")
     return out
@@ -527,4 +569,4 @@ def home(s: Store, p: dict) -> dict:
     return s.cached("home", make)
 
 
-ROUTES = {f.__name__: f for f in (friendships, circle, bonds, voice, day, month, on_this_day, years, footprint, trackers, identity, person, cleanup, topic_cards, lookup, home)}
+ROUTES = {f.__name__: f for f in (friendships, circle, bonds, voice, day, month, on_this_day, years, footprint, trackers, identity, cleanup, topic_cards, lookup, home)}

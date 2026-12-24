@@ -1,5 +1,5 @@
 // Overview: who the export is about, the main lists in short, and an index of every kind of record.
-import { h, get, num, date, plural, wall, avatar } from '../util.js';
+import { h, fill, get, num, pct, date, duration, plural, wall, avatar, tabs } from '../util.js';
 import { nav, photo, showable } from '../media.js';
 import { page, facts, grid, personLink } from '../ui.js';
 
@@ -14,7 +14,26 @@ function identity({ facts: f }) {
     ['Based in', base && [...new Set(Object.values(base).filter(v => v && typeof v !== 'object').join(', ').split(', '))].join(', ')], ['Account created', plain(pick(up, /time/i))]];
 }
 
-export async function home() {
+// The last days next to the days before them.
+const RECENT = {
+  sent: ['Messages you wrote', 'messages'], received: ['Messages you received', 'messages'], chats: ['Conversations in use', 'history'], reply_me: ['Your typical reply time', 'history', duration], reply_them: ['Their typical reply time', 'history', duration],
+  likes: ['Posts you liked', 'likes', null, { kind: 'like' }], accounts: ['Different accounts liked', 'likes'], story_likes: ['Stories you liked', 'likes', null, { kind: 'story_like' }], comment_likes: ['Comments you liked', 'likes', null, { kind: 'comment_like' }], comments: ['Comments you wrote', 'replies'], answers: ['Polls and questions answered', 'replies'],
+  saved: ['Posts saved', 'saved'], hidden: ['Marked not interested', 'feedback'], followers: ['New followers still there', 'since'], following: ['Accounts you followed', 'since'], uploads: ['Your uploads', 'content'], sessions: ['Sessions', 'habits'], minutes: ['Time in sessions', 'habits', m => duration(m * 60)], days: ['Active days', 'habits'], reports: ['Reports from companies', 'tracking'], logins: ['Logins and account events', 'security'],
+};
+function lately(p) {
+  const root = h('div');
+  const show = async days => {
+    p.days = days;
+    const r = await get('recent', { days });
+    const change = x => !x.before ? (x.now ? 'new' : '') : x.now === x.before ? 'same' : x.now / x.before >= 10 ? `${num(Math.round(x.now / x.before))}×` : `${x.now >= x.before ? '+' : '−'}${pct(Math.abs(x.now - x.before) / x.before)}`;
+    fill(root, h('section.sec', h('div.list-head', h('header', h('h2', 'Lately'), h('p.muted', `${wall(r.from)} to ${wall(r.to - 1)}, next to the ${num(days)} days before.`)), tabs([[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '12 months']], days, show)),
+      r.rows.length ? grid([{ label: 'What', val: x => RECENT[x.key][0], cell: x => h('button.linkish', { type: 'button', onclick: () => nav.go(RECENT[x.key][1], RECENT[x.key][3]) }, RECENT[x.key][0]) }, { label: `Last ${num(days)} days`, cls: 'num', val: x => x.now, cell: x => (RECENT[x.key][2] || num)(x.now) }, { label: 'Before that', cls: 'num', val: x => x.before, cell: x => (RECENT[x.key][2] || num)(x.before) }, { label: 'Change', cls: 'num', val: x => x.before ? (x.now - x.before) / x.before : null, cell: change }], r.rows, null, { csv: `last-${days}-days` }) : h('p.muted', 'No dated records in this period.')));
+  };
+  show(p.days || 30);
+  return root;
+}
+
+export async function home(q) {
   const [o, id] = await Promise.all([get('home'), get('identity')]), p = o.people, R = o.records;
   const who = identity(id), any = who.some(x => x[1]);
   const label = (text, view, params) => h('button.linkish', { type: 'button', onclick: () => nav.go(view, params) }, text);
@@ -47,6 +66,7 @@ export async function home() {
         o.places_n > 0 && [label('Places seen', 'security'), h('span', num(o.places_n), ': ', o.places.map(text).join('; '), o.places_n > o.places.length && ' and others')],
         o.devices_n > 0 && [label('Devices', 'security'), h('span', num(o.devices_n), ', latest ', o.devices.map(text).join(', '))],
       ]))),
+    o.last > 86400 && lately(q),
     records.length > 0 && h('section.sec', h('header', h('h2', 'Records in this export')),
-      grid([{ label: 'Record', cell: r => [h('button.linkish', { type: 'button', onclick: () => nav.go(r.view, r.params) }, r.name), r.note && h('span.muted', ' ' + r.note)] }, { label: 'Entries', cls: 'num', cell: r => num(r.n) }, { label: 'First', cls: 'nowrap', cell: r => day(r.first) }, { label: 'Last', cls: 'nowrap', cell: r => day(r.last) }], records, r => nav.go(r.view, r.params))));
+      grid([{ label: 'Record', val: r => r.name, cell: r => [h('button.linkish', { type: 'button', onclick: () => nav.go(r.view, r.params) }, r.name), r.note && h('span.muted', ' ' + r.note)] }, { label: 'Entries', cls: 'num', val: r => r.n, cell: r => num(r.n) }, { label: 'First', cls: 'nowrap', val: r => r.first, cell: r => day(r.first) }, { label: 'Last', cls: 'nowrap', val: r => r.last, cell: r => day(r.last) }], records, r => nav.go(r.view, r.params))));
 }

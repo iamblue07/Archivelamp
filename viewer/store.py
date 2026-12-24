@@ -23,9 +23,9 @@ CREATE TABLE account(id INTEGER PRIMARY KEY, username TEXT UNIQUE, name TEXT, ns
   likes INT DEFAULT 0, comment_likes INT DEFAULT 0, story_likes INT DEFAULT 0, comments INT DEFAULT 0,
   saves INT DEFAULT 0, views INT DEFAULT 0, ads INT DEFAULT 0, hidden INT DEFAULT 0, polls INT DEFAULT 0,
   shares INT DEFAULT 0, messages INT DEFAULT 0, engaged INT DEFAULT 0, first INT, last INT);
-CREATE TABLE rel(acc INT, rel TEXT, ts INT, PRIMARY KEY(acc, rel)) WITHOUT ROWID;
+CREATE TABLE rel(acc INT, rel TEXT, ts INT, lt INT, PRIMARY KEY(acc, rel)) WITHOUT ROWID;
 CREATE TABLE event(id INTEGER PRIMARY KEY, kind TEXT, ts INT, lt INT, acc INT, url TEXT, ptype TEXT,
-  title TEXT, text TEXT, s TEXT, extra TEXT, topic TEXT);
+  title TEXT, text TEXT, s TEXT, extra TEXT, topic TEXT, posted INT);
 CREATE TABLE tag(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
 CREATE TABLE event_tag(tag INT, event INT, PRIMARY KEY(tag, event)) WITHOUT ROWID;
 CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
@@ -140,11 +140,46 @@ _CALL = re.compile(r"(started (a|an) (video chat|audio call|video call|call)|(vi
 _POST = re.compile(r"instagram\.com/(?:[A-Za-z0-9._]+/)?(p|reel|reels|tv|stories|share)/")
 
 
+# Some people use a name made only of characters that show nothing.
+_INVISIBLE = re.compile("[\\s\u00ad\u034f\u115f\u1160\u17b4\u17b5\u200b-\u200f\u2060-\u206f\u2800\u3164\ufe0f\ufeff\uffa0]*")
+
+
 def post_type(url: str | None) -> str | None:
     if not url:
         return None
     m = _POST.search(url)
     return {"p": "post", "reel": "reel", "reels": "reel", "tv": "reel", "stories": "story", "share": "post"}[m.group(1)] if m else None
+
+
+_CODE = re.compile(r"instagram\.com/(?:[A-Za-z0-9._]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]{8,})")
+_DIGITS = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")}
+
+
+def posted_at(url: str | None, seen: int) -> int | None:
+    """When a post went online. Its link is a number whose upper part counts milliseconds since 2011."""
+    m = _CODE.search(url or "")
+    if not m or not seen:
+        return None
+    n = 0
+    for c in m[1][:11]:  # links to private posts are longer; the number is at the start
+        n = n * 64 + _DIGITS[c]
+    ts = ((n >> 23) + 1314220021721) // 1000
+    return ts if 1314220022 < ts <= seen + 86400 else None
+
+
+class Median:
+    """median(x) for SQL."""
+
+    def __init__(self) -> None:
+        self.values: list[float] = []
+
+    def step(self, x: Any) -> None:
+        if x is not None:
+            self.values.append(x)
+
+    def finalize(self) -> float | None:
+        self.values.sort()
+        return self.values[len(self.values) // 2] if self.values else None
 
 
 def file_key(path: str) -> str:
@@ -163,6 +198,7 @@ class Store:
         self.db.executescript(
             "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-64000;" + SCHEMA
         )
+        self.db.create_aggregate("median", 1, Median)
         self.sources: dict[int, Source] = {}
         self.full = False
         self._entries = self._left = self._about = 0  # of the file being read: entries, those not loaded, and those about a chat itself
@@ -252,7 +288,7 @@ class Store:
         i = self._acc.get(key)
         if i is None:
             i = self._acc[key] = len(self._acc) + 1
-        if name and not self._acc_name.get(i):
+        if name and not self._acc_name.get(i) and not _INVISIBLE.fullmatch(name):
             self._acc_name[i] = name
         if url and url.startswith("http") and "instagram.com" not in url and "fbcdn" not in url:
             self._acc_url.setdefault(i, url)
@@ -352,10 +388,10 @@ class Store:
             extra["Brand partner"] = r.brand
         title = title or r.title or ""
         self.db.execute(
-            "INSERT INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 self._event_id, kind, r.ts, self.local(r.ts), acc, r.url or None, ptype, title or None, r.text or None,
-                self._search(f"{title} {r.text}" if title else r.text), json.dumps(extra, ensure_ascii=False) if extra else None, topic,
+                self._search(f"{title} {r.text}" if title else r.text), json.dumps(extra, ensure_ascii=False) if extra else None, topic, posted_at(r.url, r.ts),
             ),
         )
         if r.tags:
@@ -454,7 +490,7 @@ class Store:
             acc = self.account(str(username), r.name, r.profile_url)
             if acc:
                 self.db.execute(
-                    "INSERT INTO rel VALUES(?,?,?) ON CONFLICT(acc, rel) DO UPDATE SET ts=max(ts, excluded.ts)", (acc, rel, r.ts)
+                    "INSERT INTO rel VALUES(?,?,?,?) ON CONFLICT(acc, rel) DO UPDATE SET ts=max(ts, excluded.ts), lt=max(lt, excluded.lt)", (acc, rel, r.ts, self.local(r.ts))
                 )
 
     def _media(self, kind: str, src: Source, insights: bool) -> None:

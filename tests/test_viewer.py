@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from build import build, host_files
+from viewer import charts as C
+from viewer import figures as F
 from viewer import insights as I
 from viewer import queries as Q
 from viewer import site
@@ -144,11 +146,30 @@ class Data(unittest.TestCase):
         kinds = {m["kind"] for m in Q.messages(self.s, {"thread": str(t[0]["id"])})["rows"]}
         self.assertEqual(kinds, {"text", "reel", "reaction"})
 
+    def test_reaction_notices_are_shown_but_never_counted(self):
+        self.assertEqual(Q.messages(self.s, {"mkind": "reaction"})["total"], 1)
+        for p, n in (({}, 2), ({"side": "them"}, 1), ({"thread": "1", "side": "them"}, 1), ({"size": "direct"}, 2)):
+            self.assertEqual(Q.messages(self.s, p)["total"], n, p)
+
+    def test_name_that_shows_nothing(self):
+        s = load({"likes/liked_posts.json": [like(1, "memes"), {**like(2, "blank"), "label_values": [*like(2, "x")["label_values"][:2], owner("blank", "\u2800 \u3164")]}]})
+        self.assertEqual({r["username"]: r["name"] for r in Q.events(s, {})["rows"]}, {"memes": "Name", "blank": None})
+
+    def test_post_date_from_its_link(self):
+        n, code = ((T * 1000 - 1314220021721) << 23) + 5, ""
+        while n:
+            n, d = divmod(n, 64)
+            code = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[d] + code
+        url = f"https://www.instagram.com/reel/{code}/"
+        self.assertEqual(store_module.posted_at(url, T + 60), T)
+        self.assertIsNone(store_module.posted_at(url, T - 9 * 86400))  # nobody likes a post before it exists
+        self.assertIsNone(store_module.posted_at("https://www.instagram.com/p/C1/", T))
+
     def test_every_route_survives_an_empty_archive(self):
         for s in (load({}), self.s):
-            for name, fn in {**Q.ROUTES, **I.ROUTES}.items():
+            for name, fn in {**Q.ROUTES, **I.ROUTES, **F.ROUTES, **C.ROUTES}.items():
                 try:
-                    fn(s, {"user": "nobody", "thread": "99", "file": "99", "d": "2023-11-14", "m": "2023-11", "md": "11-14", "year": "2023"})
+                    fn(s, {"user": "nobody", "thread": "99", "file": "99", "d": "2023-11-14", "m": "2023-11", "md": "11-14", "year": "2023", "q": "hello", "data": "messages", "dim": "chat"})
                 except Q.BadRequest:
                     pass
 
@@ -229,6 +250,55 @@ class Insights(unittest.TestCase):
         self.assertEqual(names(sort="total")[0], "Ana")
         self.assertEqual(names(q="ev"), ["Eva"])
         self.assertEqual(names(sort="name", dir="asc"), sorted(names()))
+
+
+class Charts(unittest.TestCase):
+    setUp = Insights.setUp
+
+    def chart(self, **p):
+        return C.chart(self.s, p)
+
+    def test_every_grouping_and_measure(self):
+        for data, src in C.SOURCES.items():
+            for by in [*src.dims, *(["auto", "month", "weekday"] if src.time else [])]:
+                for measure in src.measures:
+                    r = self.chart(data=data, by=by, measure=measure)
+                    self.assertEqual([len(row) for row in r["v"]], [len(r["x"])] * len(r["s"]), (data, by, measure))
+
+    def test_adds_up_to_the_records(self):
+        for by, split in (("month", "side"), ("chat", "mkind"), ("hour", "weekday"), ("sender", None)):
+            r = self.chart(data="messages", by=by, top="50", **({"split": split} if split else {}))
+            self.assertEqual(sum(map(sum, r["v"])), r["total"], by)
+            self.assertEqual(r["total"], Q.messages(self.s, {})["total"], by)
+
+    def test_records_behind_a_mark(self):
+        r = self.chart(data="messages", by="chat", split="side")
+        for x, *ns in zip(r["x"], *r["v"]):
+            for s, n in zip(r["s"], ns):
+                self.assertEqual(Q.messages(self.s, {"thread": str(x["k"]), "side": s["k"]})["total"], n, (x, s))
+        r = self.chart(data="activity", by="ptype")
+        for x, n in zip(r["x"], r["v"][0]):
+            self.assertEqual(Q.events(self.s, {"ptype": x["k"]})["total"], n, x)
+
+    def test_the_rest_goes_under_other(self):
+        r = self.chart(data="messages", by="month", split="chat", splits="1")
+        self.assertEqual((r["s"][0]["label"], r["s"][-1]["k"], len(r["s"])), ("Ana", C.OTHER, 2))
+        self.assertEqual(sum(map(sum, r["v"])), r["total"])
+
+    def test_empty_periods_are_kept(self):
+        r = self.chart(data="messages", by="day", thread="", **{"from": str(T - 86400), "to": str(T + 40 * 86400)})
+        days = [x["k"] for x in r["x"]]
+        self.assertEqual(days, sorted(set(days)))
+        self.assertEqual(len(days), 30)
+
+    def test_unknown_choices_are_refused(self):
+        for p in ({"data": "nothing"}, {"data": "messages", "by": "1; DROP TABLE message"}, {"data": "messages", "measure": "x"}, {"data": "messages", "by": "chat", "split": "chat"}):
+            with self.assertRaises(Q.BadRequest, msg=str(p)):
+                C.chart(self.s, p)
+
+    def test_menus(self):
+        self.assertIn("messages", [d["key"] for d in C.chart_options(self.s, {})["data"]])
+        self.assertEqual([r["label"] for r in C.choices(self.s, {"data": "messages", "dim": "chat", "q": "an"})["rows"]], ["Ana", "Dan"])
 
 
 class TooLargeForMemory(unittest.TestCase):

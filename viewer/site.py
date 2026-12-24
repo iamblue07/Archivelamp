@@ -8,7 +8,7 @@ from pathlib import Path
 NAME = "Archivelamp"  # the app's name, everywhere it is shown
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
-ENGINE = ("__init__.py", "api.py", "insights.py", "parsing.py", "queries.py", "source.py", "store.py", "topics.py")  # what the browser runs
+ENGINE = ("__init__.py", "api.py", "charts.py", "figures.py", "insights.py", "parsing.py", "queries.py", "source.py", "store.py", "topics.py")  # what the browser runs
 
 # Nothing may load from, or be sent to, any other site. The one exception is Instagram's post viewer.
 # 'wasm-unsafe-eval' allows WebAssembly (Python itself), not JavaScript eval.

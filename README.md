@@ -6,13 +6,14 @@ A viewer for Instagram data exports. Open the zip you downloaded from Instagram 
 
 ## What you can see
 
-- **People:** who doesn't follow you back, close friends, contacts, requests, and your history with each person
-- **Messages:** every chat, with search, photos and statistics
+- **People:** who doesn't follow you back, who you are most in contact with, requests, and your history with each person
+- **Messages:** every chat, with search and photos, reply times, words, reactions, shared posts and calls
 - **Activity:** likes grouped by account or topic, saved posts, comments, and the posts themselves if you allow Instagram to load
 - **About you:** profile, devices, logins and places, and the companies that shared data about you
-- **Timeline:** any day or year
+- **Timeline:** any day, month or year, your habits, and firsts and records
+- **Charts:** over 100 ready-made charts, a chart builder with grouping and filters, and side-by-side comparisons. Select part of a chart to see the records behind it
 
-Lists can be filtered, grouped, sorted and saved as CSV. You can also compare two exports to see who stopped following you.
+Lists can be filtered, grouped, sorted and saved as CSV, and charts can be saved as pictures. You can also compare two exports to see who stopped following you.
 
 ## Get your export
 
@@ -37,6 +38,8 @@ On Windows you can also double-click `start.bat`.
 ## Limits
 
 - Topics are guessed from English and Romanian words, because Instagram does not export categories.
+- Sessions are estimates: actions less than half an hour apart count as one. Time spent only looking is not in the export.
+- The age of a post is worked out from its link.
 - Chats are matched to accounts by name, so a match can be missing or wrong.
 - Firefox's Strict mode and ad blockers can stop posts from loading. The app then offers to open them in a small window.
 - Files of any size can be opened, because they are read from the zip in small pieces. The entries themselves are kept in memory: 1.9 million used about 525 MB. If an export has more than a browser tab can hold, the rest is still shown under “All files”.

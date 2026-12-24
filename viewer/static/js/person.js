@@ -1,8 +1,10 @@
 // Side panel about one person: opens over any page, so looking someone up never loses your place.
 import { h, fill, get, ask, num, pct, date, duration, plural, avatar, nameOf, select, extLink, profileUrl, icon, toast, empty, span, midDay, bucketLabel, KIND, KICON, btn } from './util.js';
 import { dialog, nav, openPost } from './media.js';
-import { meta } from './explorer.js';
-import { facts } from './ui.js';
+import { meta } from './range.js';
+import { plot } from './plot.js';
+import { DAYS } from './charts.js';
+import { facts, patterns, ranked } from './ui.js';
 
 export function openPanel(who) {
   document.querySelectorAll('dialog.panel').forEach(d => d.close());
@@ -43,6 +45,7 @@ function build(a, who, leave) {
   const tid = f?.thread || a.threads?.[0]?.id;
   const top = a.by_year?.[0];
   const rows = a.events || [];
+  const w = a.writing, sides = w?.sides || {}, me = sides.me, them = sides.them, per = x => x?.texts ? num(Math.round(x.words / x.texts * 10) / 10) : null;
   return [
     h('div.panel-head', avatar(name, 'lg'), h('h2', name), a.username && a.name && h('p.muted', '@' + a.username),
       a.id ? h('p', relation(a)) : h('p.muted', 'This chat could not be matched to an account.'),
@@ -52,12 +55,19 @@ function build(a, who, leave) {
       a.likes > 0 && ['Liked posts', `${num(a.likes)}${a.rank <= 100 ? ` (number ${num(a.rank)} among accounts you like)` : ''}`], a.story_likes > 0 && ['Liked stories', num(a.story_likes)],
       a.first_like?.[0]?.ts > 0 && ['First like', jump(date(a.first_like[0].ts), () => openPost(a.first_like, 0))], top && a.by_year.length > 1 && ['Most active year', `${top.y}, ${num(top.n)} likes and comments`],
       a.views > 0 && ['Viewed', plural(a.views, 'time')], a.saves > 0 && ['Saved posts', num(a.saves)], a.hidden > 0 && ['Marked not interested', num(a.hidden)],
-      a.my_shares?.length > 0 && ['Posts you sent to', a.my_shares.slice(0, 3).map(s => s.name).join(', ')]])),
-    f && h('div', h('h3', 'Conversation'), facts([...friendFacts(f, 'they', leave), a.emoji?.length > 0 && ['Reactions used', a.emoji.slice(0, 6).map(e => `${e.key} ${num(e.n)}`).join('   ')]])),
+      a.my_shares?.length > 0 && ['Posts you sent to', a.my_shares.slice(0, 3).map(s => s.name).join(', ')],
+      a.figures?.days > 1 && ['Active days', `${num(a.figures.days)} between ${midDay(a.figures.first_day)} and ${midDay(a.figures.last_day)}`], a.figures?.dated > 4 && ['Typical age of the post', span(a.figures.age / 86400)], a.figures?.weekday && a.figures.n > 9 && ['Most often', `${DAYS[a.figures.weekday.k]}, around ${String(a.figures.hour.k).padStart(2, '0')}:00`], a.share_of_likes > .001 && ['Part of all your likes', `${(a.share_of_likes * 100).toFixed(1)}%`]])),
+    f && h('div', h('h3', 'Conversation'), facts([...friendFacts(f, 'they', leave), a.emoji?.length > 0 && ['Reactions used', a.emoji.slice(0, 6).map(e => `${e.key} ${num(e.n)}`).join('   ')],
+      f.share_of_messages > 0 && ['Part of all your messages', `${(f.share_of_messages * 100).toFixed(1)}%`], w?.month && ['Busiest month', `${bucketLabel(w.month.k)}, ${num(w.month.n)} messages`], w?.weekday && ['Most often', `${DAYS[w.weekday.k]}, around ${String(w.hour.k).padStart(2, '0')}:00`],
+      per(me) && per(them) && ['Words per text', `You ${per(me)}, they ${per(them)}`], me && them && me.questions + them.questions > 0 && ['Questions asked', `You ${num(me.questions)}, they ${num(them.questions)}`], me && them && me.media + them.media + me.audio + them.audio > 0 && ['Photos, videos and voice messages', `You ${num(me.media + me.audio)}, they ${num(them.media + them.audio)}`]])),
+    f && w?.years.length > 1 && h('div', h('h3', 'Messages by year'), ranked(w.years.map(y => ({ label: y.k, n: y.n })))),
+    a.by_year?.length > 1 && h('div', h('h3', 'Likes and comments by year'), ranked([...a.by_year].sort((x, y) => y.y - x.y).map(y => ({ label: y.y, n: y.n })))),
+    a.groups?.length > 0 && h('div', h('h3', 'Groups you are both in'), h('div.chips', a.groups.map(g => h('button.chip', { type: 'button', onclick: () => leave('messages', { thread: g.thread }) }, g.name, h('b', num(g.n)))))),
+    (tid || a.likes > 4) && patterns('Show charts', () => [f && plot({ data: 'messages', thread: String(tid), by: 'month', split: 'side', title: 'Messages over time' }), f && plot({ data: 'messages', thread: String(tid), by: 'hour', split: 'weekday', type: 'matrix', title: 'Time of the week' }), a.likes > 4 && plot({ data: 'activity', user: a.username, kind: 'like,story_like,comment', by: 'month', split: 'kind', title: 'Your activity over time' })]),
     f && (f.first_text || f.last_text) && h('div.records',
       f.first_text && h('button.record', { type: 'button', onclick: () => leave('messages', { thread: f.thread, around: f.first_id }) }, h('span', `First message, ${date(f.first)}`), h('p', f.first_text)),
       f.last_text && f.last_id !== f.first_id && h('button.record', { type: 'button', onclick: () => leave('messages', { thread: f.thread, around: f.last_id }) }, h('span', `Latest message, ${date(f.last)}`), h('p', f.last_text))),
     rows.length > 0 && h('div', h('h3', 'Latest activity'), h('div.mini-feed', rows.map((r, i) => h('button', { type: 'button', onclick: () => openPost(rows, i) }, icon(KICON[r.kind] || 'dot'), h('span.clamp1', r.title || r.text || KIND[r.kind]), h('small', date(r.ts)))))),
-    a.id && h('div', select('Topic (estimate)', a.topic || '-', [['-', 'Not identified'], ...(meta.info?.topics || []).map(t => [t, t])], async v => { try { await ask('topic', a.username, v === '-' ? '' : v); toast('Topic updated until you close the app.'); } catch (e) { toast(e.message); } })),
+    a.id && h('div', select('Topic (estimate)', a.topic || '-', [['-', 'Not identified'], ...(meta.info?.topics || []).map(t => [t, t])], async v => { try { await ask('topic', a.username, v === '-' ? '' : v); meta.charts.clear(); toast('Topic updated until you close the app.'); } catch (e) { toast(e.message); } })),
   ];
 }

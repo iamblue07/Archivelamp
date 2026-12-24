@@ -40,9 +40,10 @@ export const fill = (el, ...kids) => { el.replaceChildren(); return add(el, kids
 // ---------------------------------------------------------------- formatting
 const NF = new Intl.NumberFormat();
 export const num = n => NF.format(n || 0);
-export const compact = n => n >= 10000 ? new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n) : num(n);
+export const compact = (n, short) => n >= 10000 || (short && n >= 1000) ? new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n) : num(n);
 export const plural = (n, one, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
 export const pct = x => `${Math.round((x || 0) * 100)}%`;
+export const part = x => x > 0 && x < .1 ? `${x < .001 ? '<0.1' : (x * 100).toFixed(1)}%` : pct(x);   // for lists, where most parts are small
 const DF = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const DTF = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const isDate = ts => ts && Math.abs(ts) < 8.64e12;      // the last moment a browser can show
@@ -58,11 +59,14 @@ export function duration(s) {
 const MONTH = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const DAY = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 export function bucketLabel(k) {
+  if (k.includes('Q')) return `${k.slice(5)} ${k.slice(0, 4)}`;
   const p = k.split('-').map(Number);
   return p.length === 1 ? k : p.length === 2 ? MONTH.format(Date.UTC(p[0], p[1] - 1, 1)) : DAY.format(Date.UTC(p[0], p[1] - 1, p[2]));
 }
 // Wall-clock range of a bucket key ("2024", "2024-05", "2024-05-01"), in the Python side's local-seconds units.
-export function bucketRange(k) {
+export function bucketRange(k, step) {
+  if (step === 'quarter') { const y = +k.slice(0, 4), q = +k.slice(6) - 1; return [Date.UTC(y, q * 3, 1) / 1000, Date.UTC(y, q * 3 + 3, 1) / 1000]; }
+  if (step === 'week') { const a = Date.parse(k) / 1000; return [a, a + 604800]; }
   const [y, m, d] = k.split('-').map(Number);
   const a = Date.UTC(y, (m || 1) - 1, d || 1);
   const b = d ? Date.UTC(y, m - 1, d + 1) : m ? Date.UTC(y, m, 1) : Date.UTC(y + 1, 0, 1);
@@ -77,6 +81,13 @@ export const KIND = {
   thread_view: 'Threads viewed', thread_like: 'Liked threads', repost: 'Reposts', note: 'Notes & reposts', search: 'Searches', link: 'Links opened',
   account_event: 'Account activity', login: 'Logins', logout: 'Logouts', profile_change: 'Profile changes', offsite: 'Activity outside Instagram',
   ad_hidden: 'Hidden ads', ad_message: 'In-app messages', ad_form: 'Info given to advertisers', app: 'Connected apps', advertiser: 'Advertisers with your data', meta_topic: 'Topics Meta assigned',
+};
+export const MKIND = { text: 'Text', reel: 'Shared reels', post: 'Shared posts', story: 'Stories', link: 'Links', photo: 'Photos', video: 'Videos', audio: 'Voice messages', call: 'Calls', reaction: 'Reactions', unavailable: 'Not in export' };
+export const RELATION = { mutual: 'You follow each other', following: 'Only you follow', follower: 'Only they follow', stranger: 'No connection' };
+export const AGES = ['Within an hour', 'Within a day', 'Within a week', 'Within a month', 'Within a year', 'Older than a year'];
+export const LISTS = {
+  follower: 'Followers', following: 'Following', unfollowed: 'Recently unfollowed by you', close: 'Close friends', favourite: 'Favourites', pending: 'Follow requests still waiting', requested: 'Recent follow requests', request_received: 'People who asked to follow you',
+  blocked: 'Blocked', restricted: 'Restricted', hide_story: 'Can’t see your stories', removed_suggestion: 'Dismissed suggestions', threads_follower: 'Threads followers', threads_following: 'Threads following', threads_request_received: 'Asked to follow on Threads',
 };
 export const PTYPE = { post: 'Post', reel: 'Reel', story: 'Story', other: 'Other' };
 
@@ -119,11 +130,16 @@ export async function ask(op, ...args) {
 }
 const query = p => JSON.stringify(Object.fromEntries(Object.entries(p || {}).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])));
 export const get = async (name, params) => JSON.parse(await ask('get', name, query(params)));
-export async function exportCsv(name, params) {
-  const url = URL.createObjectURL(new Blob([await ask('export', name, query(params))], { type: 'text/csv;charset=utf-8' }));
-  h('a', { href: url, download: `instagram-${name}.csv` }).click();
+export function saveFile(name, data, type) {
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
+  h('a', { href: url, download: name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 80) }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
+const CSV = 'text/csv;charset=utf-8';
+export const exportCsv = async (name, params) => saveFile(`instagram-${name}.csv`, await ask('export', name, query(params)), CSV);
+// Names and captions come from strangers: a leading quote stops a spreadsheet from running one as a formula.
+const csvCell = v => { let t = v == null ? '' : String(v); if (typeof v !== 'number' && (/^[\t\r\n]/.test(t) || /^\s*[=+\-@＝＋－＠]/.test(t))) t = "'" + t; return /[",\r\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
+export const saveCsv = (name, head, rows) => saveFile(`instagram-${name}.csv`, '\ufeff' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'), CSV);
 
 // ---------------------------------------------------------------- small parts
 export const isWeb = u => /^https?:\/\//i.test(u || '');
@@ -179,7 +195,7 @@ export function span(days) {
 
 const PATHS = {
   home: 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.4-4 3-6 6.5-6s6.1 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.4M18 14.5c2 .8 3.2 2.7 3.5 5.5',
-  chats: 'M4 5h16v11H11l-5 4v-4H4zM8 9.5h8M8 12.5h5', activity: 'M12 20C5 15.5 3 12 3 8.8A4.6 4.6 0 0 1 12 7.5a4.6 4.6 0 0 1 9 1.3C21 12 19 15.5 12 20z',
+  chats: 'M4 5h16v11H11l-5 4v-4H4zM8 9.5h8M8 12.5h5', charts: 'M4 4v16h16M8.5 16v-4M12.5 16V8M16.5 16v-6', activity: 'M12 20C5 15.5 3 12 3 8.8A4.6 4.6 0 0 1 12 7.5a4.6 4.6 0 0 1 9 1.3C21 12 19 15.5 12 20z',
   timeline: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', about: 'M4 4h16v16H4zM12 11.5a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6zM7.8 17c.5-2 2.1-3.2 4.2-3.2s3.7 1.2 4.2 3.2', file: 'M3 6h7l2 3h9v10H3zM12 12.5v3M12 17.3v.1', search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 21 21',
   close: 'M5 5l14 14M19 5 5 19', left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', more: 'M5 12h.1M12 12h.1M19 12h.1',
   saved: 'M6 4h12v16l-6-4.5L6 20z', eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6z', hide: 'M4 4l16 16M9.5 5.8C15.5 4.3 21.5 12 21.5 12s-1 1.9-3 3.7M6 8c-2.2 1.8-3.5 4-3.5 4s3.5 6.5 9.5 6.5c1.3 0 2.5-.3 3.5-.8',

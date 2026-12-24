@@ -1,5 +1,5 @@
 // Photos and videos from the archive, and the post viewer.
-import { h, fill, get, extLink, profileUrl, dateTime, KIND, PTYPE, num, badge, empty, isWeb } from './util.js';
+import { h, fill, extLink, profileUrl, dateTime, KIND, PTYPE, num, badge, empty, isWeb } from './util.js';
 import { mediaBlob } from './zip.js';
 
 export const archive = { files: new Map() };

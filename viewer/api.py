@@ -8,11 +8,11 @@ import time
 import traceback
 from typing import Any, Callable
 
-from . import insights, queries
+from . import charts, figures, insights, queries
 from .source import Source, Unreadable
 from .store import Store
 
-ROUTES = {**queries.ROUTES, **insights.ROUTES}
+ROUTES = {**queries.ROUTES, **insights.ROUTES, **figures.ROUTES, **charts.ROUTES}
 
 
 class NotLoaded(Exception):
