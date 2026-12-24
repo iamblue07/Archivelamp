@@ -55,7 +55,6 @@ python -m unittest discover tests
 
 The app's name and security headers are in `viewer/site.py`. After changing them, run `python build.py --host-files`.
 
-Never commit a real export. `.gitignore` already excludes zip and CSV files.
 
 ## Licence
 
