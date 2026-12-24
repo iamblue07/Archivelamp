@@ -1,0 +1,2 @@
+# Keep these files exactly as published
+viewer/static/pyodide/* -text

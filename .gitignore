@@ -1,0 +1,14 @@
+# Personal data must never be committed
+*.zip
+*.csv
+instagram-*/
+your_instagram_activity/
+personal_information/
+connections/
+!viewer/static/pyodide/python_stdlib.zip
+
+dist/
+__pycache__/
+.idea/
+.vercel/
+.env
